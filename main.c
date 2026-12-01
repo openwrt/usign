@@ -148,12 +148,35 @@ get_base64_file(const char *file, void *dest, int size, void *buf, int buflen)
 	return b64_decode(buf, dest, size) == size;
 }
 
+/* Open a file for writing that only its owner may read. */
+static FILE *
+open_secret_file(const char *filename)
+{
+	FILE *f;
+	int fd;
+
+	if (!strcmp(filename, "-"))
+		return stdout;
+
+	fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		file_error(filename, false);
+
+	/* open() does not change the mode of an existing file */
+	if (fchmod(fd, 0600) < 0 || !(f = fdopen(fd, "w"))) {
+		close(fd);
+		file_error(filename, false);
+	}
+
+	return f;
+}
+
 static void write_file(const char *name, const uint8_t *fingerprint,
-		       const char *prefix, char *buf)
+		       const char *prefix, char *buf, bool secret)
 {
 	FILE *f;
 
-	f = open_file(name, false);
+	f = secret ? open_secret_file(name) : open_file(name, false);
 	fputs(COMMENT_HDR, f);
 	if (comment)
 		fputs(comment, f);
@@ -275,7 +298,7 @@ static int sign(const char *msgfile)
 	if (b64_encode(&sig, sizeof(sig), buf, sizeof(buf)) < 0)
 		return 1;
 
-	write_file(sigfile, sig.fingerprint, "signed by key", buf);
+	write_file(sigfile, sig.fingerprint, "signed by key", buf, false);
 
 	return 0;
 }
@@ -344,7 +367,7 @@ static int generate(void)
 	if (b64_encode(&skey, sizeof(skey), buf, sizeof(buf)) < 0)
 		return 1;
 
-	write_file(seckeyfile, skey.fingerprint, "private key", buf);
+	write_file(seckeyfile, skey.fingerprint, "private key", buf, true);
 
 	memcpy(pkey.fingerprint, skey.fingerprint, sizeof(pkey.fingerprint));
 	memcpy(pkey.pubkey, skey.seckey + 32, sizeof(pkey.pubkey));
@@ -352,7 +375,7 @@ static int generate(void)
 	if (b64_encode(&pkey, sizeof(pkey), buf, sizeof(buf)) < 0)
 		return 1;
 
-	write_file(pubkeyfile, pkey.fingerprint, "public key", buf);
+	write_file(pubkeyfile, pkey.fingerprint, "public key", buf, false);
 
 	return 0;
 }
