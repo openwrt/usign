@@ -294,8 +294,7 @@ static int sign(const char *msgfile)
 	}
 
 	mfd = open(msgfile, O_RDONLY, 0);
-	if (mfd < 0 || fstat(mfd, &st) < 0 ||
-		(m = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, mfd, 0)) == MAP_FAILED) {
+	if (mfd < 0 || fstat(mfd, &st) < 0) {
 		if (mfd >= 0)
 			close(mfd);
 		perror("Cannot open message file");
@@ -303,10 +302,20 @@ static int sign(const char *msgfile)
 	}
 	mlen = st.st_size;
 
+	/* mmap() fails with EINVAL for a length of 0 */
+	if (mlen == 0) {
+		m = NULL;
+	} else if ((m = mmap(0, mlen, PROT_READ, MAP_PRIVATE, mfd, 0)) == MAP_FAILED) {
+		close(mfd);
+		perror("Cannot open message file");
+		return 1;
+	}
+
 	memcpy(sig.fingerprint, skey.fingerprint, sizeof(sig.fingerprint));
 	edsign_sec_to_pub(pubkey, skey.seckey);
 	edsign_sign(sig.sig, pubkey, skey.seckey, m, mlen);
-	munmap(m, mlen);
+	if (m)
+		munmap(m, mlen);
 	close(mfd);
 
 	if (b64_encode(&sig, sizeof(sig), buf, sizeof(buf)) < 0)
