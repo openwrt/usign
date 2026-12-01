@@ -189,6 +189,15 @@ static int verify(const char *msgfile)
 		return 1;
 	}
 
+	if (memcmp(sig.fingerprint, pkey.fingerprint, sizeof(sig.fingerprint)) != 0) {
+		fprintf(stderr, "Signature key ID %016"PRIx64" does not match "
+			"public key %016"PRIx64"\n",
+			fingerprint_u64(sig.fingerprint),
+			fingerprint_u64(pkey.fingerprint));
+		fclose(f);
+		return 1;
+	}
+
 	edsign_verify_init(&vst, sig.sig, pkey.pubkey);
 
 	while (!feof(f)) {
