@@ -131,6 +131,21 @@ void edsign_verify_init(struct edsign_verify_state *st, const void *sig,
 	sha512_add(&st->sha, pub, 32);
 }
 
+/* Is the little-endian scalar s smaller than the group order? */
+static bool scalar_is_canonical(const uint8_t *s)
+{
+	int i;
+
+	for (i = FPRIME_SIZE - 1; i >= 0; i--) {
+		if (s[i] < ed25519_order[i])
+			return true;
+		if (s[i] > ed25519_order[i])
+			return false;
+	}
+
+	return false;
+}
+
 bool edsign_verify(struct edsign_verify_state *st, const void *sig, const void *pub)
 {
 	struct ed25519_pt p;
@@ -139,6 +154,11 @@ bool edsign_verify(struct edsign_verify_state *st, const void *sig, const void *
 	uint8_t rhs[F25519_SIZE];
 	uint8_t z[FPRIME_SIZE];
 	uint8_t ok = 1;
+
+	/* RFC 8032 5.1.7: S must be in [0, L). S + L is the same point
+	 * multiple, so accepting it gives a second valid signature. */
+	if (!scalar_is_canonical((const uint8_t *)sig + 32))
+		return false;
 
 	/* Compute z = H(R, A, M) */
 	save_hash(&st->sha, z);
