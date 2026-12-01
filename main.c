@@ -266,6 +266,7 @@ static int sign(const char *msgfile)
 	struct sig sig = {
 		.pkalg = "Ed",
 	};
+	struct sha512_state sst;
 	struct stat st;
 	char buf[512];
 	void *pubkey = buf;
@@ -281,6 +282,14 @@ static int sign(const char *msgfile)
 
 	if (skey.kdfrounds) {
 		fprintf(stderr, "Password protected secret keys are not supported\n");
+		return 1;
+	}
+
+	sha512_init(&sst);
+	sha512_add(&sst, skey.seckey, sizeof(skey.seckey));
+	if (memcmp(skey.checksum, sha512_final_get(&sst),
+		   sizeof(skey.checksum)) != 0) {
+		fprintf(stderr, "Secret key checksum mismatch\n");
 		return 1;
 	}
 
