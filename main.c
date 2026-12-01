@@ -444,6 +444,10 @@ int main(int argc, char **argv)
 			set_cmd(argv[0], CMD_GENERATE);
 			break;
 		case 'c':
+			if (strpbrk(optarg, "\r\n")) {
+				fprintf(stderr, "Comment must be a single line\n");
+				return 1;
+			}
 			comment = optarg;
 			break;
 		case 'm':
