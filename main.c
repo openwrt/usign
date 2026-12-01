@@ -193,6 +193,12 @@ static int verify(const char *msgfile)
 
 	while (!feof(f)) {
 		int len = fread(buf, 1, sizeof(buf), f);
+
+		if (ferror(f)) {
+			fprintf(stderr, "Cannot read message file\n");
+			fclose(f);
+			return 1;
+		}
 		edsign_verify_add(&vst, buf, len);
 	}
 	fclose(f);
