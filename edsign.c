@@ -146,6 +146,25 @@ static bool scalar_is_canonical(const uint8_t *s)
 	return false;
 }
 
+/*
+ * Is the public key a point of small order (8 * A is the identity)?
+ * With such a key, R = identity and S = 0 make sB = zA + R hold for
+ * every message.
+ */
+static bool pub_has_small_order(const uint8_t *pub)
+{
+	static const uint8_t eight[FPRIME_SIZE] = { 8 };
+	static const uint8_t identity[F25519_SIZE] = { 1 };
+	struct ed25519_pt p;
+	uint8_t packed[F25519_SIZE];
+
+	upp(&p, pub);
+	ed25519_smult(&p, &p, eight);
+	pp(packed, &p);
+
+	return f25519_eq(packed, identity);
+}
+
 bool edsign_verify(struct edsign_verify_state *st, const void *sig, const void *pub)
 {
 	struct ed25519_pt p;
@@ -158,6 +177,9 @@ bool edsign_verify(struct edsign_verify_state *st, const void *sig, const void *
 	/* RFC 8032 5.1.7: S must be in [0, L). S + L is the same point
 	 * multiple, so accepting it gives a second valid signature. */
 	if (!scalar_is_canonical((const uint8_t *)sig + 32))
+		return false;
+
+	if (pub_has_small_order(pub))
 		return false;
 
 	/* Compute z = H(R, A, M) */
