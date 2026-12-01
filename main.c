@@ -109,10 +109,13 @@ open_file(const char *filename, bool _read)
 	return f;
 }
 
+#define COMMENT_HDR "untrusted comment: "
+
 static void
 get_file(const char *filename, char *buf, int buflen)
 {
 	FILE *f = open_file(filename, true);
+	bool first = true;
 	int len;
 
 	while (1) {
@@ -122,6 +125,12 @@ get_file(const char *filename, char *buf, int buflen)
 			fprintf(stderr, "Premature end of file\n");
 			exit(1);
 		}
+
+		if (first && strncmp(buf, COMMENT_HDR, strlen(COMMENT_HDR)) != 0) {
+			fprintf(stderr, "Invalid comment in file '%s'\n", filename);
+			exit(1);
+		}
+		first = false;
 
 		if (strchr(buf, '\n'))
 			break;
@@ -145,7 +154,7 @@ static void write_file(const char *name, const uint8_t *fingerprint,
 	FILE *f;
 
 	f = open_file(name, false);
-	fputs("untrusted comment: ", f);
+	fputs(COMMENT_HDR, f);
 	if (comment)
 		fputs(comment, f);
 	else
