@@ -184,7 +184,12 @@ static void write_file(const char *name, const uint8_t *fingerprint,
 		fprintf(f, "%s %016"PRIx64, prefix,
 			fingerprint_u64(fingerprint));
 	fprintf(f, "\n%s\n", buf);
-	fclose(f);
+
+	/* stdio reports most write errors only on flush or close */
+	if (fflush(f) != 0 || ferror(f) || (f != stdout && fclose(f) != 0)) {
+		fprintf(stderr, "Cannot write file '%s'\n", name);
+		exit(1);
+	}
 }
 
 static int verify(const char *msgfile)
