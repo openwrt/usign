@@ -109,10 +109,13 @@ open_file(const char *filename, bool _read)
 	return f;
 }
 
+#define COMMENT_HDR "untrusted comment: "
+
 static void
 get_file(const char *filename, char *buf, int buflen)
 {
 	FILE *f = open_file(filename, true);
+	bool first = true;
 	int len;
 
 	while (1) {
@@ -122,6 +125,12 @@ get_file(const char *filename, char *buf, int buflen)
 			fprintf(stderr, "Premature end of file\n");
 			exit(1);
 		}
+
+		if (first && strncmp(buf, COMMENT_HDR, strlen(COMMENT_HDR)) != 0) {
+			fprintf(stderr, "Invalid comment in file '%s'\n", filename);
+			exit(1);
+		}
+		first = false;
 
 		if (strchr(buf, '\n'))
 			break;
@@ -139,20 +148,48 @@ get_base64_file(const char *file, void *dest, int size, void *buf, int buflen)
 	return b64_decode(buf, dest, size) == size;
 }
 
+/* Open a file for writing that only its owner may read. */
+static FILE *
+open_secret_file(const char *filename)
+{
+	FILE *f;
+	int fd;
+
+	if (!strcmp(filename, "-"))
+		return stdout;
+
+	fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		file_error(filename, false);
+
+	/* open() does not change the mode of an existing file */
+	if (fchmod(fd, 0600) < 0 || !(f = fdopen(fd, "w"))) {
+		close(fd);
+		file_error(filename, false);
+	}
+
+	return f;
+}
+
 static void write_file(const char *name, const uint8_t *fingerprint,
-		       const char *prefix, char *buf)
+		       const char *prefix, char *buf, bool secret)
 {
 	FILE *f;
 
-	f = open_file(name, false);
-	fputs("untrusted comment: ", f);
+	f = secret ? open_secret_file(name) : open_file(name, false);
+	fputs(COMMENT_HDR, f);
 	if (comment)
 		fputs(comment, f);
 	else
 		fprintf(f, "%s %016"PRIx64, prefix,
 			fingerprint_u64(fingerprint));
 	fprintf(f, "\n%s\n", buf);
-	fclose(f);
+
+	/* stdio reports most write errors only on flush or close */
+	if (fflush(f) != 0 || ferror(f) || (f != stdout && fclose(f) != 0)) {
+		fprintf(stderr, "Cannot write file '%s'\n", name);
+		exit(1);
+	}
 }
 
 static int verify(const char *msgfile)
@@ -189,10 +226,25 @@ static int verify(const char *msgfile)
 		return 1;
 	}
 
+	if (memcmp(sig.fingerprint, pkey.fingerprint, sizeof(sig.fingerprint)) != 0) {
+		fprintf(stderr, "Signature key ID %016"PRIx64" does not match "
+			"public key %016"PRIx64"\n",
+			fingerprint_u64(sig.fingerprint),
+			fingerprint_u64(pkey.fingerprint));
+		fclose(f);
+		return 1;
+	}
+
 	edsign_verify_init(&vst, sig.sig, pkey.pubkey);
 
 	while (!feof(f)) {
 		int len = fread(buf, 1, sizeof(buf), f);
+
+		if (ferror(f)) {
+			fprintf(stderr, "Cannot read message file\n");
+			fclose(f);
+			return 1;
+		}
 		edsign_verify_add(&vst, buf, len);
 	}
 	fclose(f);
@@ -214,6 +266,7 @@ static int sign(const char *msgfile)
 	struct sig sig = {
 		.pkalg = "Ed",
 	};
+	struct sha512_state sst;
 	struct stat st;
 	char buf[512];
 	void *pubkey = buf;
@@ -232,9 +285,16 @@ static int sign(const char *msgfile)
 		return 1;
 	}
 
+	sha512_init(&sst);
+	sha512_add(&sst, skey.seckey, sizeof(skey.seckey));
+	if (memcmp(skey.checksum, sha512_final_get(&sst),
+		   sizeof(skey.checksum)) != 0) {
+		fprintf(stderr, "Secret key checksum mismatch\n");
+		return 1;
+	}
+
 	mfd = open(msgfile, O_RDONLY, 0);
-	if (mfd < 0 || fstat(mfd, &st) < 0 ||
-		(m = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, mfd, 0)) == MAP_FAILED) {
+	if (mfd < 0 || fstat(mfd, &st) < 0) {
 		if (mfd >= 0)
 			close(mfd);
 		perror("Cannot open message file");
@@ -242,16 +302,26 @@ static int sign(const char *msgfile)
 	}
 	mlen = st.st_size;
 
+	/* mmap() fails with EINVAL for a length of 0 */
+	if (mlen == 0) {
+		m = NULL;
+	} else if ((m = mmap(0, mlen, PROT_READ, MAP_PRIVATE, mfd, 0)) == MAP_FAILED) {
+		close(mfd);
+		perror("Cannot open message file");
+		return 1;
+	}
+
 	memcpy(sig.fingerprint, skey.fingerprint, sizeof(sig.fingerprint));
 	edsign_sec_to_pub(pubkey, skey.seckey);
 	edsign_sign(sig.sig, pubkey, skey.seckey, m, mlen);
-	munmap(m, mlen);
+	if (m)
+		munmap(m, mlen);
 	close(mfd);
 
 	if (b64_encode(&sig, sizeof(sig), buf, sizeof(buf)) < 0)
 		return 1;
 
-	write_file(sigfile, sig.fingerprint, "signed by key", buf);
+	write_file(sigfile, sig.fingerprint, "signed by key", buf, false);
 
 	return 0;
 }
@@ -320,7 +390,7 @@ static int generate(void)
 	if (b64_encode(&skey, sizeof(skey), buf, sizeof(buf)) < 0)
 		return 1;
 
-	write_file(seckeyfile, skey.fingerprint, "private key", buf);
+	write_file(seckeyfile, skey.fingerprint, "private key", buf, true);
 
 	memcpy(pkey.fingerprint, skey.fingerprint, sizeof(pkey.fingerprint));
 	memcpy(pkey.pubkey, skey.seckey + 32, sizeof(pkey.pubkey));
@@ -328,7 +398,7 @@ static int generate(void)
 	if (b64_encode(&pkey, sizeof(pkey), buf, sizeof(buf)) < 0)
 		return 1;
 
-	write_file(pubkeyfile, pkey.fingerprint, "public key", buf);
+	write_file(pubkeyfile, pkey.fingerprint, "public key", buf, false);
 
 	return 0;
 }
@@ -383,6 +453,10 @@ int main(int argc, char **argv)
 			set_cmd(argv[0], CMD_GENERATE);
 			break;
 		case 'c':
+			if (strpbrk(optarg, "\r\n")) {
+				fprintf(stderr, "Comment must be a single line\n");
+				return 1;
+			}
 			comment = optarg;
 			break;
 		case 'm':
